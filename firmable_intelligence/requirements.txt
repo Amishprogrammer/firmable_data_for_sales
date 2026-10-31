@@ -1,0 +1,3 @@
+pymongo>=4.6,<5
+ijson>=3.2
+tldextract>=5.1
