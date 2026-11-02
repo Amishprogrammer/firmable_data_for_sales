@@ -1,0 +1,2 @@
+{"example_id":"nginx-positive-001","rule_type":"technology","label":"positive","label_source":"manual_adjudication","observation":{"observation_id":"obs-1","http":{"server":"nginx/1.25.3"}}}
+{"example_id":"apache-negative-001","rule_type":"technology","label":"negative","label_source":"manual_adjudication","observation":{"observation_id":"obs-2","http":{"server":"Apache/2.4"}}}

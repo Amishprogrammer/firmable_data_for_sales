@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "required": [
+    "decisions"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "candidate_id",
+          "observation_supported",
+          "interpretation_supported",
+          "business_relevance_supported",
+          "decision",
+          "rejection_reasons",
+          "business_relevance_reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "candidate_id": {
+            "type": "string"
+          },
+          "observation_supported": {
+            "type": "boolean"
+          },
+          "interpretation_supported": {
+            "type": "boolean"
+          },
+          "business_relevance_supported": {
+            "type": "boolean"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "reject",
+              "defer"
+            ]
+          },
+          "rejection_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "business_relevance_reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

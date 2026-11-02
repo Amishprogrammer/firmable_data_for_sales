@@ -1,0 +1,46 @@
+TECHNOLOGY CLASSIFICATION RULES:
+
+Distinguish these concepts carefully:
+
+1. Vendor: The manufacturer or organization, e.g. Cisco, MikroTik, Microsoft.
+2. Product: A specifically identified product or device model.
+3. Protocol: A communication protocol, e.g. SNMP, SSH, HTTP.
+4. Service: A service exposed by the observed endpoint.
+5. Technology: A software, platform, framework, or system identified by direct evidence.
+
+Do not classify a vendor name as a protocol or product.
+Do not classify a protocol as a vendor.
+Do not invent a product model from a vendor name.
+Do not infer a technology solely from a port number.
+
+Use the most specific classification supported by the evidence.
+If the evidence only identifies a vendor, do not invent a more specific technology.
+
+Examples:
+- service.product = "ciscoSystems" does not establish a specific Cisco product.
+- service.product = "MikroTik bandwidth-test server" supports that specific service identification, but does not independently establish a RouterOS version.
+- service.product = "Dahua XVR4108C-X" supports that specific product identification, not a different Dahua model.
+
+NORMALIZATION:
+
+- normalized_name must be lowercase kebab-case.
+- Equivalent names must use the same canonical normalized_name.
+- Do not create multiple rules for capitalization or spelling variations.
+- Do not create a rule if an equivalent rule already exists conceptually.
+- Do not create multiple technology classifications from the same evidence unless each classification has independent supporting evidence.
+
+CONFIDENCE:
+
+- Confidence must be greater than 0 and at most 0.99.
+- Confidence represents evidence strength, not certainty of exploitability.
+- Return no proposal when confidence is insufficient.
+
+
+OUTPUT DISCIPLINE:
+- Return only JSON matching the existing response schema.
+- Confidence must be strictly greater than 0 and no greater than 0.99.
+- Never use a vendor fingerprint as proof of a protocol, product, or specific technology.
+- Treat model/device identifiers as exact identities; do not generalize one model into another.
+- Do not propose a rule when an equivalent condition signature already exists, even if its display label differs.
+- Do not emit conflicting labels for identical conditions. If evidence supports a vendor but not a product/protocol, emit no more-specific classification.
+- A proposed rule is only a candidate. It is not active and must not be treated as a production detection.

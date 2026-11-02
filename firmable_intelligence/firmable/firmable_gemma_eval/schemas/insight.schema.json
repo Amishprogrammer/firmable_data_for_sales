@@ -1,0 +1,89 @@
+{
+  "type": "object",
+  "required": [
+    "candidates"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "title",
+          "insight_type",
+          "severity",
+          "confidence",
+          "asset_ip",
+          "domain",
+          "observation",
+          "interpretation",
+          "business_relevance",
+          "evidence_field",
+          "evidence",
+          "reasoning"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "candidate_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "insight_type": {
+            "type": "string",
+            "enum": [
+              "security_finding"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "informational",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ]
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 0.99
+          },
+          "asset_ip": {
+            "type": "string"
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observation": {
+            "type": "string"
+          },
+          "interpretation": {
+            "type": "string"
+          },
+          "business_relevance": {
+            "type": "string"
+          },
+          "evidence_field": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "reasoning": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

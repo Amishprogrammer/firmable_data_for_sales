@@ -7,10 +7,11 @@ from typing import Any
 
 from pymongo import ASCENDING, MongoClient
 
-from firmable_intelligence.firmable.analyzers import analyze_account
-from firmable_intelligence.firmable.context_builder import build_single_account_context
-from firmable_intelligence.firmable.technology import extract_technologies
-from firmable_intelligence.firmable.utils.bson_serializer import make_bson_safe
+from .analyzers import analyze_account
+from .context_builder import build_single_account_context
+from .technology import extract_technologies
+from .utils.bson_serializer import make_bson_safe
+from .learned_rules import LearnedRuleService
 
 
 def _utcnow() -> str:
@@ -87,6 +88,22 @@ class MongoStore:
         self.db.technology_fingerprint_observations.create_index(
             [("source", ASCENDING), ("observation_id", ASCENDING)], unique=True
         )
+        self.db.learned_rules.create_index("rule_id", unique=True)
+        self.db.learned_rules.create_index([("rule_type", ASCENDING), ("status", ASCENDING), ("priority", ASCENDING)])
+        self.db.rule_validation_examples.create_index([("rule_type", ASCENDING), ("label", ASCENDING)])
+        self.db.rule_validation_examples.create_index("example_id", unique=True)
+        self.db.llm_observation_cache.create_index("cache_key", unique=True)
+        self.db.llm_discovery_findings.create_index(
+            [("fingerprint", ASCENDING), ("domain", ASCENDING), ("status", ASCENDING)]
+        )
+        self.db.llm_discovery_findings.create_index("discovery_id", unique=True)
+        self.db.llm_discovery_queue.create_index("job_id", unique=True)
+        self.db.llm_discovery_queue.create_index(
+            [("status", ASCENDING), ("next_attempt_at", ASCENDING), ("created_at", ASCENDING)]
+        )
+        self.db.llm_discovery_queue.create_index(
+            [("status", ASCENDING), ("locked_until", ASCENDING)]
+        )
 
     def ingest(
         self,
@@ -94,6 +111,8 @@ class MongoStore:
         source: str,
         observations: list[dict],
         resolution: dict,
+        session_id: str | None = None,
+        chunk_index: int | None = None,
     ) -> dict:
         batch_id = hashlib.sha256(
             f"{source}|{input_path}|{_utcnow()}".encode()
@@ -106,6 +125,8 @@ class MongoStore:
                 "started_at": _utcnow(),
                 "records_received": len(observations),
                 "status": "processing",
+                "session_id": session_id,
+                "chunk_index": chunk_index
             }
         )
 
@@ -126,6 +147,25 @@ class MongoStore:
             account_ids = sorted(set(obs_to_accounts.get(obs_id, [])))
             asset_id = asset_for_obs.get(obs_id)
             raw = make_bson_safe(obs.get("raw", {}))
+            if session_id:
+                self.db.session_observations.update_one(
+                    {
+                        "session_id": session_id,
+                        "observation_id": obs_id,
+                    },
+                    {
+                        "$set": {
+                            "session_id": session_id,
+                            "observation_id": obs_id,
+                            "source": source,
+                            "account_ids": account_ids,
+                            "asset_id": asset_id,
+                            "batch_id": batch_id,
+                            "chunk_index": chunk_index,
+                        }
+                    },
+                    upsert=True,
+                )
 
             self.db.raw_observations.update_one(
                 {"source": source, "observation_id": obs_id},
@@ -156,6 +196,7 @@ class MongoStore:
                     "first_ingested_at": _utcnow(),
                     "last_ingested_at": _utcnow(),
                     "last_batch_id": batch_id,
+                    "session_id": session_id,
                 }
             )
             result = self.db.observations.update_one(
@@ -174,10 +215,15 @@ class MongoStore:
             if any(obs["observation_id"] in new_ids for obs in items):
                 affected_accounts.add(account_id)
 
-        # Analyze only newly inserted observations; existing findings remain intact.
+        # Deterministic rules always run first. Gemma is called only for a domain
+        # (technology or risk) that produced no deterministic result and has no
+        # active learned rule match.
         new_account_findings = []
+        account_for_observation = {}
         for account_id, items in account_observations.items():
             fresh = [obs for obs in items if obs["observation_id"] in new_ids]
+            for obs in fresh:
+                account_for_observation.setdefault(obs["observation_id"], account_id)
             if fresh:
                 new_account_findings.extend(analyze_account(account_id, fresh))
 
@@ -190,6 +236,41 @@ class MongoStore:
         for obs in inserted_observations:
             if obs["observation_id"] not in assigned_new:
                 new_account_findings.extend(analyze_account(None, [obs]))
+
+        learned_service = LearnedRuleService(self.db)
+        discovery_eligible_observations = 0
+        discovery_skipped_observations = 0
+        discovery_cache_hits = 0
+        discovery_jobs_queued = 0
+        learned_rules_proposed = 0
+        learned_rules_activated = 0
+        learned_rule_errors = []
+        for obs in inserted_observations:
+            deterministic_technologies = extract_technologies(obs)
+            deterministic_risks = analyze_account(
+                account_for_observation.get(obs["observation_id"]), [obs]
+            )
+            try:
+                learned = learned_service.process_unhandled(
+                    obs,
+                    technology_handled=bool(deterministic_technologies),
+                    risk_handled=bool(deterministic_risks),
+                )
+                discovery_eligible_observations += int(learned["discovery_eligible_domains"] > 0)
+                discovery_skipped_observations += int(learned["discovery_skipped"])
+                discovery_cache_hits += learned["discovery_cache_hits"]
+                discovery_jobs_queued += learned["discovery_jobs_queued"]
+                learned_rules_proposed += learned["rules_proposed"]
+                learned_rules_activated += learned["rules_activated"]
+                obs["_learned_technologies"] = learned["technologies"]
+                for finding in learned["insights"]:
+                    finding["account_id"] = account_for_observation.get(obs["observation_id"])
+                    new_account_findings.append(finding)
+            except Exception as exc:
+                learned_rule_errors.append({
+                    "observation_id": obs.get("observation_id"),
+                    "error": str(exc)[:500],
+                })
         self._upsert_insights(new_account_findings)
 
         # Backfill existing persisted observations once after deploying this feature.
@@ -198,6 +279,13 @@ class MongoStore:
             fingerprint_source = list(
                 self.db.observations.find({}, {"_id": 0, "raw": 0})
             )
+            learned_by_id = {
+                item["observation_id"]: item.get("_learned_technologies", [])
+                for item in inserted_observations
+            }
+            for item in fingerprint_source:
+                if item.get("observation_id") in learned_by_id:
+                    item["_learned_technologies"] = learned_by_id[item["observation_id"]]
         else:
             fingerprint_source = inserted_observations
         fingerprints_added = self._upsert_technology_fingerprints(
@@ -242,12 +330,17 @@ class MongoStore:
             "technology_fingerprints_upserted": fingerprints_added,
             "contexts_updated": updated_contexts,
             "new_insights": len(new_account_findings),
+            "llm_calls": 0,
+            "discovery_eligible_observations": discovery_eligible_observations,
+            "discovery_skipped_observations": discovery_skipped_observations,
+            "discovery_cache_hits": discovery_cache_hits,
+            "discovery_jobs_queued": discovery_jobs_queued,
+            "learned_rules_proposed": learned_rules_proposed,
+            "learned_rules_activated": learned_rules_activated,
+            "learned_rule_errors": learned_rule_errors,
             "completed_at": _utcnow(),
             "status": "completed",
         }
-        self.db.ingestion_batches.update_one(
-            {"batch_id": batch_id}, {"$set": summary}
-        )
         return summary
 
     def _upsert_technology_fingerprints(
@@ -285,7 +378,14 @@ class MongoStore:
                 "observed_at": observed_at,
             }
 
-            for technology in extract_technologies(observation):
+            extracted = extract_technologies(observation)
+            extracted.extend(observation.get("_learned_technologies") or [])
+            # De-duplicate deterministic and learned outputs by canonical identity.
+            unique = {}
+            for item in extracted:
+                if item.get("normalized_name"):
+                    unique[item["normalized_name"]] = item
+            for technology in unique.values():
                 name = technology["normalized_name"]
                 fingerprint_id = _fingerprint_id(asset_id, name)
                 evidence = {
@@ -349,7 +449,7 @@ class MongoStore:
                     "source": source,
                     "observation_id": observation_id,
                     "processed_at": _utcnow(),
-                    "technology_count": len(extract_technologies(observation)),
+                    "technology_count": len(unique),
                 }
             )
         return upserted_count

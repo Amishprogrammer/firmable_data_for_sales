@@ -30,6 +30,10 @@ def read_records(path: str | Path) -> Iterator[dict]:
                 yield from ijson.items(f, "item")
                 return
             except ImportError:
+                # Keep a convenience fallback for small local fixtures only. Large uploads
+                # must use ijson so the entire JSON array is never materialized in memory.
+                if path.stat().st_size > 10 * 1024 * 1024:
+                    raise RuntimeError("ijson is required to stream JSON arrays larger than 10 MiB; install requirements.txt")
                 data = json.load(f, parse_float=Decimal)
                 if not isinstance(data, list):
                     raise ValueError("Expected a JSON array")

@@ -4,3 +4,13 @@ __pycache__/
 output/*
 !output/.gitkeep
 .vscode/
+/var/
+**/var/
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
