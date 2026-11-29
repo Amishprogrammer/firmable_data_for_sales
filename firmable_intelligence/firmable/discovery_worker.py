@@ -13,6 +13,7 @@ import traceback
 from datetime import datetime
 
 from .mongo_store import MongoStore
+from .stream_service import StreamService
 from .learned_rules import LearnedRuleService
 
 
@@ -47,7 +48,12 @@ def main() -> None:
         store = MongoStore(mongo_uri, database)
         store.db.command("ping")
         log(f"MongoDB connection successful: {database}", "SUCCESS")
-        worker = LearnedRuleService(store.db)
+        
+        stream_service = StreamService()
+        stream_service.setup_group()
+        log("StreamService initialized and group set up", "SUCCESS")
+
+        worker = LearnedRuleService(store.db, stream_service)
         log("LearnedRuleService initialized", "SUCCESS")
 
         if args.backfill_cache:

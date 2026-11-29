@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from firmable_intelligence.firmable.vector_service import VectorService
 
 PACKAGE_VERSION = "6.2.0"
 DEFAULT_MODEL = "gemma4:e4b"
@@ -76,7 +76,7 @@ def compact_record(record: dict, max_chars: int = 18000) -> dict:
         "ip_str", "ip", "port", "transport", "timestamp", "hostnames",
         "domains", "org", "isp", "asn", "location", "product", "version",
         "cpe", "tags", "vulns", "opts", "data", "http", "ssl", "ssh",
-        "ftp", "smtp", "dns", "cloud", "os", "module",
+        "ftp", "smtp", "dns", "cloud", "os", "module", "account_id",
     ]
     compact = {k: record[k] for k in preferred if k in record}
     # Preserve other top-level fields only if compact evidence is sparse.
@@ -358,6 +358,7 @@ def main() -> int:
     prompts = {k: (here / "prompts" / v).read_text(encoding="utf-8")
                for k, v in PROMPT_FILES.items()}
     schemas = {k: load_json(here / "schemas" / v) for k, v in SCHEMA_FILES.items()}
+    vector_service = VectorService()
     prompt_hashes = {k: sha256_text(v) for k, v in prompts.items()}
     records = load_records(args.input)[:args.limit]
     args.output.mkdir(parents=True, exist_ok=True)
@@ -373,22 +374,47 @@ def main() -> int:
         print(f"Processing record {index}/{len(records)}", flush=True)
         compact = compact_record(record)
         record_id = stable_id("record", compact)
+        
+        # Retrieve RAG context
+        rule_context = ""
+        account_context = ""
+        if record_id:
+            rules_res = vector_service.query_rules(str(compact))
+            if "documents" in rules_res:
+                rule_context = "\n".join(rules_res["documents"])
+            
+            if "account_id" in compact:
+                ctx_res = vector_service.query_context(compact["account_id"], str(compact))
+                if "documents" in ctx_res:
+                    account_context = "\n".join(ctx_res["documents"])
+
         for kind, store, rejected_store in (
             ("technology", tech_candidates, rejected_tech),
             ("insight", insight_candidates, rejected_insights),
         ):
             try:
+                # Inject context into the prompt
+                prompt_template = prompts[kind]
+                if kind == "technology" and rule_context:
+                    prompt_template = f"RULES CONTEXT:\n{rule_context}\n\n{prompt_template}"
+                if kind == "insight" and account_context:
+                    prompt_template = f"ACCOUNT CONTEXT:\n{account_context}\n\n{prompt_template}"
+                
                 user = (
                     "Analyze this single Shodan host observation. record_id=" + record_id +
                     "\nSOURCE_OBSERVATION_JSON:\n" +
                     json.dumps(compact, ensure_ascii=False, default=str)
                 )
                 result, elapsed, repairs = call_with_repair(
-                    args.ollama_url, args.model, prompts[kind], user, schemas[kind], args.timeout
+                    args.ollama_url, args.model, prompt_template, user, schemas[kind], args.timeout
                 )
                 durations.append(elapsed)
                 repair_calls += repairs
                 if kind == "technology":
+
+
+                # ... (rest of the code)
+
                     tech_calls += 1
                     valid, rejected = validate_technology_semantics(result, compact)
                     store.extend(valid)

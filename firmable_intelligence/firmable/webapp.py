@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 
 import os
 import re
@@ -8,10 +9,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from .prospecting import build_prospect_row
+from .stream_service import StreamService
 
 MONGO_URI = os.getenv("MONGODB_URI", "mongodb://127.0.0.1:27017")
 MONGO_DATABASE = os.getenv("MONGODB_DATABASE", "firmable_intelligence")
@@ -23,6 +25,8 @@ UPLOAD_DIR = Path(os.getenv("UPLOAD_TEMP_DIR", str(PROJECT_ROOT / "var" / "uploa
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Firmable Sales Intelligence", version="0.1.0")
+
+stream_service = StreamService()
 
 
 def _now() -> str:
@@ -155,7 +159,25 @@ def _run_upload(path: str, session_id: str, source: str) -> None:
 def index():
     return HTMLResponse(_HTML)
 
+@app.get("/api/stream/observations")
+async def stream_observations():
+    """SSE endpoint to stream new observations from the Redis stream."""
+    async def event_generator():
+        while True:
+            # block_ms is enough for high frequency but not so high to block for long.
+            # Note: consume_messages is synchronous. In a production app, 
+            # we'd run this in a separate thread or use an async Redis client.
+            # For now, we'll accept the small blocking period.
+            results = stream_service.consume_messages(count=1, block_ms=2000)
+            for stream_name, messages in results:
+                for message_id, data_dict in messages:
+                    yield f"data: {json.dumps(data_dict)}\n\n"
+                    # acknowledge the message
+                    stream_service.acknowledge(message_id)
+    
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
+ 
 @app.post("/api/uploads/init")
 async def init_chunked_upload(payload: dict):
     """Create one upload session before the browser starts sending file chunks."""

@@ -1,12 +1,14 @@
 from __future__ import annotations
+
 import argparse, json
 from pathlib import Path
 from collections import Counter
+from datetime import datetime
 from .reader import read_records, write_json
 from .normalizer import normalise_record
 from .resolver import resolve_entities
 from .context_builder import build_account_contexts
-
+from .stream_service import StreamService
 
 def prepare(input_path: str, source: str = "shodan"):
     raw_records = list(read_records(input_path))
@@ -15,6 +17,21 @@ def prepare(input_path: str, source: str = "shodan"):
     resolution = resolve_entities(observations)
     return raw_records, observations, resolution
 
+def stream_process_records(input_path: str, source: str = "shodan"):
+    """Streams records into the pipeline instead of processing as a batch."""
+    raw_records = list(read_records(input_path))
+    stream_service = StreamService()
+    
+    for record in raw_records:
+        # Produce a "new_data" message for each raw record
+        # In a real system, we might batch these.
+        msg_id = stream_service.produce("new_data", {
+            "raw_record": record,
+            "source": source
+        })
+        # print(f"Produced message {msg_id}")
+        
+    return len(raw_records)
 
 def run(input_path: str, output_dir: str, source: str = "shodan") -> dict:
     """Legacy JSON-output mode, retained for offline inspection and tests."""
@@ -33,7 +50,6 @@ def run(input_path: str, output_dir: str, source: str = "shodan") -> dict:
     write_json(out / "run_summary.json", report)
     return report
 
-
 def main():
     parser = argparse.ArgumentParser(description="Firmable Engine 1 & 2: incremental Shodan ingestion with MongoDB persistence")
     parser.add_argument("input", help="Path to Shodan JSON array or JSONL")
@@ -49,10 +65,15 @@ def main():
         import os
         uri = args.mongo_uri or os.getenv("MONGODB_URI", "mongodb://127.0.0.1:27017")
         db = args.db or os.getenv("MONGODB_DATABASE", "firmable_intelligence")
-        _, observations, resolution = prepare(args.input, args.source)
-        from .mongo_store import run_mongodb
-        result = run_mongodb(uri, db, args.input, args.source, observations, resolution)
+        
+        # Use the new streaming process
+        count = stream_process_records(args.input, args.source)
+        print(f"Streamed {count} records to the message broker.")
+        
+        resolution = {} # These would be updated by the consumers in the background
+        result = {"status": "streaming", "records_produced": count}
+        print(json.dumps(result, indent=2, default=str))
     print(json.dumps(result, indent=2, default=str))
-
+    
 if __name__ == "__main__":
     main()
